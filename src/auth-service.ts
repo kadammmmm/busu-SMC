@@ -1,0 +1,215 @@
+/**
+ * SMC Auth Service
+ *
+ * When running inside the WxCC Desktop, we grab the token from the Desktop SDK
+ * via window.Desktop (exposed globally by the parent frame).
+ *
+ * When running standalone (dev/demo), we fall back to mock mode.
+ *
+ * IMPORTANT: The Desktop SDK is NOT bundled. Rollup marks it as external.
+ * At runtime inside the desktop, window.Desktop is available globally.
+ */
+
+// Type shim for the Desktop SDK global
+declare global {
+  interface Window {
+    Desktop?: {
+      config: {
+        init(opts: { widgetName: string; widgetProvider: string }): void;
+      };
+      actions: {
+        getToken(): Promise<string>;
+        getTaskMap(): Promise<any>;
+        getMediaTypeQueue(type: string): Promise<any>;
+        getIdleCodes(): Promise<any>;
+        getWrapUpCodes(): Promise<any>;
+      };
+      agentStateInfo: {
+        stateChange(opts: any): Promise<any>;
+        addEventListener(event: string, cb: (data: any) => void): void;
+        removeEventListener(event: string, cb: (data: any) => void): void;
+      };
+    };
+  }
+}
+
+export interface AuthState {
+  isAuthenticated: boolean;
+  isDesktopEmbedded: boolean;
+  token: string | null;
+  orgId: string | null;
+  dataCenter: string;
+  error: string | null;
+}
+
+class AuthService {
+  private _state: AuthState = {
+    isAuthenticated: false,
+    isDesktopEmbedded: false,
+    token: null,
+    orgId: null,
+    dataCenter: "us1",
+    error: null,
+  };
+
+  private _listeners: Array<(state: AuthState) => void> = [];
+  private _refreshInterval: ReturnType<typeof setInterval> | null = null;
+
+  get state(): AuthState {
+    return { ...this._state };
+  }
+
+  get baseUrl(): string {
+    const urls: Record<string, string> = {
+      us1: "https://api.wxcc-us1.cisco.com",
+      eu1: "https://api.wxcc-eu1.cisco.com",
+      eu2: "https://api.wxcc-eu2.cisco.com",
+      anz1: "https://api.wxcc-anz1.cisco.com",
+    };
+    return urls[this._state.dataCenter] || urls.us1;
+  }
+
+  subscribe(listener: (state: AuthState) => void): () => void {
+    this._listeners.push(listener);
+    return () => {
+      this._listeners = this._listeners.filter((l) => l !== listener);
+    };
+  }
+
+  private _notify() {
+    const snapshot = this.state;
+    this._listeners.forEach((l) => l(snapshot));
+  }
+
+  /**
+   * Initialize auth. Call this from connectedCallback.
+   *
+   * 1. Check if window.Desktop exists (we're inside the WxCC desktop)
+   * 2. If yes, init the SDK and grab the token
+   * 3. If no, fall back to demo mode
+   */
+  async init(config?: { orgId?: string; dataCenter?: string }): Promise<void> {
+    if (config?.orgId) this._state.orgId = config.orgId;
+    if (config?.dataCenter) this._state.dataCenter = config.dataCenter;
+
+    if (window.Desktop) {
+      try {
+        // Initialize the Desktop SDK
+        window.Desktop.config.init({
+          widgetName: "bs-smc-widget",
+          widgetProvider: "bucher-suter",
+        });
+
+        // Get the access token from the desktop session
+        const token = await window.Desktop.actions.getToken();
+
+        if (token) {
+          this._state.isAuthenticated = true;
+          this._state.isDesktopEmbedded = true;
+          this._state.token = token;
+          this._state.error = null;
+
+          // The desktop token refreshes automatically within the desktop session.
+          // We re-fetch it periodically to pick up refreshed tokens.
+          this._startTokenRefresh();
+        } else {
+          this._state.error = "Desktop SDK returned empty token";
+        }
+      } catch (err: any) {
+        this._state.error = `Desktop SDK init failed: ${err.message || err}`;
+        console.error("[SMC Auth]", this._state.error);
+      }
+    } else {
+      // Standalone / demo mode
+      this._state.isDesktopEmbedded = false;
+      this._state.isAuthenticated = false;
+      this._state.error = null;
+      console.info("[SMC Auth] Desktop SDK not detected. Running in demo mode.");
+    }
+
+    this._notify();
+  }
+
+  /**
+   * Re-fetch the token from Desktop SDK every 10 minutes.
+   * The desktop manages the OAuth refresh cycle internally,
+   * so we just need to pick up the latest token.
+   */
+  private _startTokenRefresh() {
+    if (this._refreshInterval) clearInterval(this._refreshInterval);
+
+    this._refreshInterval = setInterval(async () => {
+      if (!window.Desktop) return;
+
+      try {
+        const token = await window.Desktop.actions.getToken();
+        if (token && token !== this._state.token) {
+          this._state.token = token;
+          this._notify();
+        }
+      } catch (err) {
+        console.warn("[SMC Auth] Token refresh failed:", err);
+      }
+    }, 10 * 60 * 1000); // 10 minutes
+  }
+
+  /**
+   * Make an authenticated API call to the WxCC Configuration API.
+   */
+  async apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+    if (!this._state.token) {
+      throw new Error("Not authenticated - no token available");
+    }
+
+    const url = `${this.baseUrl}${path}`;
+    const resp = await fetch(url, {
+      ...options,
+      headers: {
+        Authorization: `Bearer ${this._state.token}`,
+        "Content-Type": "application/json",
+        ...(options.headers || {}),
+      },
+    });
+
+    if (resp.status === 401) {
+      // Token expired, try to re-fetch from desktop
+      if (window.Desktop) {
+        const newToken = await window.Desktop.actions.getToken();
+        if (newToken) {
+          this._state.token = newToken;
+          this._notify();
+          // Retry the request with the new token
+          const retry = await fetch(url, {
+            ...options,
+            headers: {
+              Authorization: `Bearer ${newToken}`,
+              "Content-Type": "application/json",
+              ...(options.headers || {}),
+            },
+          });
+          if (!retry.ok) throw new Error(`API error ${retry.status}`);
+          return retry.json();
+        }
+      }
+      throw new Error("Authentication failed - token expired");
+    }
+
+    if (!resp.ok) {
+      const body = await resp.text();
+      throw new Error(`WxCC API error ${resp.status}: ${body}`);
+    }
+
+    return resp.json();
+  }
+
+  destroy() {
+    if (this._refreshInterval) {
+      clearInterval(this._refreshInterval);
+      this._refreshInterval = null;
+    }
+    this._listeners = [];
+  }
+}
+
+// Singleton
+export const authService = new AuthService();
