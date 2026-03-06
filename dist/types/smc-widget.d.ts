@@ -35,6 +35,24 @@ export { wxccApi } from "./wxcc-api.js";
  */
 export declare class SmcWidget extends LitElement {
     static styles: import("lit").CSSResult;
+    /**
+     * These properties are passed from the desktop layout JSON via $STORE bindings.
+     *
+     * Layout JSON "properties" block:
+     *   "properties": {
+     *     "accessToken": "$STORE.auth.accessToken",
+     *     "orgId": "$STORE.agent.orgId",
+     *     "dataCenter": "$STORE.app.datacenter"
+     *   }
+     *
+     * The desktop resolves $STORE references at runtime and passes the actual
+     * values as properties on the custom element. This is the standard pattern
+     * used by all WxCC widgets (analyzer-widget, cherry-picker, agent-summary, etc.)
+     * and avoids the need to import the Desktop SDK directly.
+     */
+    accessToken: string;
+    orgId: string;
+    dataCenter: string;
     private _view;
     private _auth;
     private _queues;

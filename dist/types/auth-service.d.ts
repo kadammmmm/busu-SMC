@@ -52,14 +52,24 @@ declare class AuthService {
     /**
      * Initialize auth. Call this from connectedCallback.
      *
-     * 1. Check if window.Desktop exists (we're inside the WxCC desktop)
-     * 2. If yes, init the SDK and grab the token
-     * 3. If no, fall back to demo mode
+     * Auth strategy (in priority order):
+     *   1. $STORE token injection: The desktop layout passes the token as a
+     *      property via "$STORE.auth.accessToken". This is the standard WxCC
+     *      pattern and works reliably in IIFE bundles. No SDK import needed.
+     *   2. Desktop SDK: If no token was injected, try window.Desktop.actions.getToken().
+     *      This requires the SDK to be available in the global scope.
+     *   3. Demo mode: If neither works, fall back to mock data.
      */
     init(config?: {
+        token?: string;
         orgId?: string;
         dataCenter?: string;
     }): Promise<void>;
+    /**
+     * Poll for window.Desktop to become available.
+     * The desktop may still be initializing when our widget mounts.
+     */
+    private _waitForDesktop;
     /**
      * Re-fetch the token from Desktop SDK every 10 minutes.
      * The desktop manages the OAuth refresh cycle internally,

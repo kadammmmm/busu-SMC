@@ -26,7 +26,7 @@
  */
 
 import { LitElement, html, nothing } from "lit";
-import { customElement, state } from "lit/decorators.js";
+import { customElement, state, property } from "lit/decorators.js";
 import { smcStyles } from "./smc-styles.js";
 import { authService, type AuthState } from "./auth-service.js";
 import { wxccApi, type GlobalVariable } from "./wxcc-api.js";
@@ -109,6 +109,25 @@ function genId() { return "gv_" + (++_nid); }
 export class SmcWidget extends LitElement {
   static override styles = smcStyles;
 
+  /**
+   * These properties are passed from the desktop layout JSON via $STORE bindings.
+   *
+   * Layout JSON "properties" block:
+   *   "properties": {
+   *     "accessToken": "$STORE.auth.accessToken",
+   *     "orgId": "$STORE.agent.orgId",
+   *     "dataCenter": "$STORE.app.datacenter"
+   *   }
+   *
+   * The desktop resolves $STORE references at runtime and passes the actual
+   * values as properties on the custom element. This is the standard pattern
+   * used by all WxCC widgets (analyzer-widget, cherry-picker, agent-summary, etc.)
+   * and avoids the need to import the Desktop SDK directly.
+   */
+  @property({ type: String }) accessToken = "";
+  @property({ type: String }) orgId = "";
+  @property({ type: String }) dataCenter = "us1";
+
   @state() private _view = "cockpit";
   @state() private _auth: AuthState = authService.state;
   @state() private _queues: any[] = MOCK_QUEUES;
@@ -135,17 +154,33 @@ export class SmcWidget extends LitElement {
   override async connectedCallback() {
     super.connectedCallback();
 
+    console.info("[SMC Widget] connectedCallback fired");
+    console.info("[SMC Widget] accessToken:", this.accessToken ? `${this.accessToken.substring(0, 20)}... (${this.accessToken.length} chars)` : "(not set)");
+    console.info("[SMC Widget] orgId:", this.orgId || "(not set)");
+    console.info("[SMC Widget] dataCenter:", this.dataCenter || "(not set)");
+
     // Subscribe to auth state changes
     this._unsubAuth = authService.subscribe((state) => {
       this._auth = state;
     });
 
-    // Initialize auth - will detect Desktop SDK automatically
-    await authService.init();
+    // Initialize auth.
+    // Primary path: $STORE token injection from layout properties (works in IIFE).
+    // Fallback: Desktop SDK detection (works if SDK is available in scope).
+    await authService.init({
+      token: this.accessToken || undefined,
+      orgId: this.orgId || undefined,
+      dataCenter: this.dataCenter || undefined,
+    });
 
-    // If authenticated via Desktop SDK, load live data
-    if (this._auth.isAuthenticated && this._auth.orgId) {
-      await this._loadLiveData();
+    // If authenticated, load live data
+    if (this._auth.isAuthenticated) {
+      if (this._auth.orgId) {
+        await this._loadLiveData();
+      } else {
+        console.warn("[SMC Widget] Authenticated but no orgId. Check layout properties.");
+        this._toast("warning", "Connected but missing Org ID in layout properties.");
+      }
     }
   }
 
@@ -704,7 +739,12 @@ export class SmcWidget extends LitElement {
         </p>
         <pre style="font-family:var(--fm);font-size:11px;color:var(--t2);background:var(--bg3);padding:16px;border-radius:var(--r);overflow:auto;white-space:pre-wrap">{
   "comp": "bs-smc-widget",
-  "script": "https://your-render-url.onrender.com/smc-widget.js",
+  "script": "https://busu-smc.onrender.com/smc-widget.js",
+  "properties": {
+    "accessToken": "$STORE.auth.accessToken",
+    "orgId": "$STORE.agent.orgId",
+    "dataCenter": "$STORE.app.datacenter"
+  },
   "wrapper": {
     "title": "Service Management",
     "maximizeAreaName": "app-maximize-area"

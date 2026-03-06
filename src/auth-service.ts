@@ -84,50 +84,109 @@ class AuthService {
   /**
    * Initialize auth. Call this from connectedCallback.
    *
-   * 1. Check if window.Desktop exists (we're inside the WxCC desktop)
-   * 2. If yes, init the SDK and grab the token
-   * 3. If no, fall back to demo mode
+   * Auth strategy (in priority order):
+   *   1. $STORE token injection: The desktop layout passes the token as a
+   *      property via "$STORE.auth.accessToken". This is the standard WxCC
+   *      pattern and works reliably in IIFE bundles. No SDK import needed.
+   *   2. Desktop SDK: If no token was injected, try window.Desktop.actions.getToken().
+   *      This requires the SDK to be available in the global scope.
+   *   3. Demo mode: If neither works, fall back to mock data.
    */
-  async init(config?: { orgId?: string; dataCenter?: string }): Promise<void> {
+  async init(config?: { token?: string; orgId?: string; dataCenter?: string }): Promise<void> {
     if (config?.orgId) this._state.orgId = config.orgId;
     if (config?.dataCenter) this._state.dataCenter = config.dataCenter;
 
-    if (window.Desktop) {
+    console.info("[SMC Auth] Initializing...");
+
+    // ---- Strategy 1: $STORE token injection (preferred) ----
+    if (config?.token) {
+      console.info("[SMC Auth] Token received via $STORE property injection");
+      console.info("[SMC Auth] Token:", `${config.token.substring(0, 20)}... (${config.token.length} chars)`);
+      console.info("[SMC Auth] orgId:", this._state.orgId || "(not set)");
+
+      this._state.isAuthenticated = true;
+      this._state.isDesktopEmbedded = true;
+      this._state.token = config.token;
+      this._state.error = null;
+
+      // The desktop manages token refresh internally. The $STORE binding
+      // is evaluated once at render time, so the token won't auto-update.
+      // We still try to use Desktop SDK for refresh if available.
+      this._startTokenRefresh();
+
+      console.info("[SMC Auth] Authenticated via $STORE injection. Live mode active.");
+      this._notify();
+      return;
+    }
+
+    // ---- Strategy 2: Desktop SDK (fallback) ----
+    console.info("[SMC Auth] No $STORE token, checking for Desktop SDK...");
+
+    const desktop = await this._waitForDesktop(3000);
+
+    if (desktop) {
       try {
-        // Initialize the Desktop SDK
-        window.Desktop.config.init({
+        desktop.config.init({
           widgetName: "bs-smc-widget",
           widgetProvider: "bucher-suter",
         });
 
-        // Get the access token from the desktop session
-        const token = await window.Desktop.actions.getToken();
+        const token = await desktop.actions.getToken();
+        console.info("[SMC Auth] Desktop SDK token:", token ? `${token.substring(0, 20)}... (${token.length} chars)` : "EMPTY");
 
         if (token) {
           this._state.isAuthenticated = true;
           this._state.isDesktopEmbedded = true;
           this._state.token = token;
           this._state.error = null;
-
-          // The desktop token refreshes automatically within the desktop session.
-          // We re-fetch it periodically to pick up refreshed tokens.
           this._startTokenRefresh();
-        } else {
-          this._state.error = "Desktop SDK returned empty token";
+          console.info("[SMC Auth] Authenticated via Desktop SDK. Live mode active.");
+          this._notify();
+          return;
         }
       } catch (err: any) {
-        this._state.error = `Desktop SDK init failed: ${err.message || err}`;
-        console.error("[SMC Auth]", this._state.error);
+        console.warn("[SMC Auth] Desktop SDK failed:", err.message || err);
       }
-    } else {
-      // Standalone / demo mode
-      this._state.isDesktopEmbedded = false;
-      this._state.isAuthenticated = false;
-      this._state.error = null;
-      console.info("[SMC Auth] Desktop SDK not detected. Running in demo mode.");
     }
 
+    // ---- Strategy 3: Demo mode ----
+    this._state.isDesktopEmbedded = false;
+    this._state.isAuthenticated = false;
+    this._state.error = null;
+    console.info("[SMC Auth] No token available. Running in demo mode.");
+    console.info("[SMC Auth] To fix: add to layout JSON:");
+    console.info('[SMC Auth]   "properties": { "accessToken": "$STORE.auth.accessToken", "orgId": "$STORE.agent.orgId", "dataCenter": "$STORE.app.datacenter" }');
+
     this._notify();
+  }
+
+  /**
+   * Poll for window.Desktop to become available.
+   * The desktop may still be initializing when our widget mounts.
+   */
+  private _waitForDesktop(timeoutMs: number): Promise<Window["Desktop"] | null> {
+    return new Promise((resolve) => {
+      // Check immediately
+      if (window.Desktop) {
+        console.info("[SMC Auth] Desktop SDK found immediately");
+        resolve(window.Desktop);
+        return;
+      }
+
+      const startTime = Date.now();
+      const interval = setInterval(() => {
+        if (window.Desktop) {
+          clearInterval(interval);
+          const elapsed = Date.now() - startTime;
+          console.info(`[SMC Auth] Desktop SDK found after ${elapsed}ms`);
+          resolve(window.Desktop);
+        } else if (Date.now() - startTime >= timeoutMs) {
+          clearInterval(interval);
+          console.warn(`[SMC Auth] Desktop SDK not found after ${timeoutMs}ms`);
+          resolve(null);
+        }
+      }, 200); // Check every 200ms
+    });
   }
 
   /**
