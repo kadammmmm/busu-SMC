@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: busu-smc
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    envVars:
+      - key: WXCC_CLIENT_ID
+        sync: false
+      - key: WXCC_CLIENT_SECRET
+        sync: false
+      - key: WXCC_REDIRECT_URI
+        value: https://busu-smc.onrender.com/auth/callback
+      - key: WXCC_ORG_ID
+        value: 6399b5af-47ff-43a2-99ba-1f692e41984f
+      - key: WXCC_API_BASE_URL
+        value: https://api.wxcc-us1.cisco.com

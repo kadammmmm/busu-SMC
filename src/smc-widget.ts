@@ -155,33 +155,23 @@ export class SmcWidget extends LitElement {
     super.connectedCallback();
 
     console.info("[SMC Widget] connectedCallback fired");
-    console.info("[SMC Widget] accessToken:", this.accessToken ? `${this.accessToken.substring(0, 20)}... (${this.accessToken.length} chars)` : "(not set)");
-    console.info("[SMC Widget] orgId:", this.orgId || "(not set)");
-    console.info("[SMC Widget] dataCenter:", this.dataCenter || "(not set)");
 
-    // Subscribe to auth state changes
+    // Subscribe to auth state changes (for connection bar display)
     this._unsubAuth = authService.subscribe((state) => {
       this._auth = state;
     });
 
-    // Initialize auth.
-    // Primary path: $STORE token injection from layout properties (works in IIFE).
-    // Fallback: Desktop SDK detection (works if SDK is available in scope).
+    // Initialize auth state (detects if we're in the desktop)
     await authService.init({
       token: this.accessToken || undefined,
       orgId: this.orgId || undefined,
       dataCenter: this.dataCenter || undefined,
     });
 
-    // If authenticated, load live data
-    if (this._auth.isAuthenticated) {
-      if (this._auth.orgId) {
-        await this._loadLiveData();
-      } else {
-        console.warn("[SMC Widget] Authenticated but no orgId. Check layout properties.");
-        this._toast("warning", "Connected but missing Org ID in layout properties.");
-      }
-    }
+    // Always try to load live data from the backend.
+    // The backend manages its own OAuth2 token for the Configuration API.
+    // If the backend isn't authorized yet, _loadLiveData will show a warning.
+    await this._loadLiveData();
   }
 
   override disconnectedCallback() {
@@ -192,16 +182,24 @@ export class SmcWidget extends LitElement {
 
   private async _loadLiveData() {
     try {
-      const orgId = this._auth.orgId!;
+      // First check if the backend is authenticated
+      const status = await wxccApi.getStatus();
+      if (!status.authenticated) {
+        this._toast("warning", "Backend not authorized. Admin must visit the backend /auth/login URL.");
+        console.warn("[SMC Widget] Backend not authenticated. Visit https://busu-smc.onrender.com/auth/login");
+        return;
+      }
+
       const [variables, queues] = await Promise.all([
-        wxccApi.listGlobalVariables(orgId),
-        wxccApi.listQueues(orgId),
+        wxccApi.listGlobalVariables(),
+        wxccApi.listQueues(),
       ]);
       this._variables = variables;
       this._queues = queues;
       this._toast("success", "Connected to WxCC - live data loaded");
     } catch (err: any) {
       this._toast("error", `Failed to load data: ${err.message}`);
+      console.error("[SMC Widget] _loadLiveData error:", err);
     }
   }
 
@@ -219,10 +217,9 @@ export class SmcWidget extends LitElement {
       v.id === id ? { ...v, defaultValue: newValue } : v
     );
 
-    // If live, also push to API
-    if (this._auth.isAuthenticated && this._auth.orgId) {
-      try {
-        await wxccApi.updateGlobalVariable(this._auth.orgId, id, newValue);
+    // Push to backend API
+    try {
+      await wxccApi.updateGlobalVariable(id, newValue);
       } catch (err: any) {
         this._toast("error", `API update failed: ${err.message}`);
       }
@@ -233,20 +230,18 @@ export class SmcWidget extends LitElement {
     // Add to local state
     this._variables = [...this._variables, ...newVars];
 
-    // If live, push each to the API
-    if (this._auth.isAuthenticated && this._auth.orgId) {
-      for (const v of newVars) {
-        try {
-          await wxccApi.createGlobalVariable(this._auth.orgId, {
-            name: v.name,
-            variableType: v.variableType,
-            defaultValue: v.defaultValue,
-            description: v.description,
-            reportable: v.reportable,
-          });
-        } catch (err: any) {
-          this._toast("error", `Failed to create ${v.name}: ${err.message}`);
-        }
+    // Push each to the backend API
+    for (const v of newVars) {
+      try {
+        await wxccApi.createGlobalVariable({
+          name: v.name,
+          variableType: v.variableType,
+          defaultValue: v.defaultValue,
+          description: v.description,
+          reportable: v.reportable,
+        });
+      } catch (err: any) {
+        this._toast("error", `Failed to create ${v.name}: ${err.message}`);
       }
     }
   }

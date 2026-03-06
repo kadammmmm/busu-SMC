@@ -60,13 +60,24 @@ class AuthService {
   }
 
   get baseUrl(): string {
+    // $STORE.app.datacenter returns values like "produs1", "prodeu1", "prodeu2", "prodanz1"
+    // We need to map these to the API base URLs
+    const dc = (this._state.dataCenter || "").toLowerCase();
     const urls: Record<string, string> = {
+      // Standard short names
       us1: "https://api.wxcc-us1.cisco.com",
       eu1: "https://api.wxcc-eu1.cisco.com",
       eu2: "https://api.wxcc-eu2.cisco.com",
       anz1: "https://api.wxcc-anz1.cisco.com",
+      // $STORE.app.datacenter values (as returned by the desktop)
+      produs1: "https://api.wxcc-us1.cisco.com",
+      prodeu1: "https://api.wxcc-eu1.cisco.com",
+      prodeu2: "https://api.wxcc-eu2.cisco.com",
+      prodanz1: "https://api.wxcc-anz1.cisco.com",
     };
-    return urls[this._state.dataCenter] || urls.us1;
+    const resolved = urls[dc] || urls.us1;
+    console.info(`[SMC Auth] Data center "${dc}" resolved to ${resolved}`);
+    return resolved;
   }
 
   subscribe(listener: (state: AuthState) => void): () => void {

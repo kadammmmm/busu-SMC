@@ -10,18 +10,9 @@ export default {
     name: "SMCWidget",
     sourcemap: true,
   },
-  // CRITICAL: Do NOT bundle the Desktop SDK.
-  // It must be accessed via window.Desktop at runtime inside the WxCC desktop.
-  external: ["@wxcc-desktop/sdk"],
   plugins: [
     resolve(),
-    typescript({
-      tsconfig: "./tsconfig.json",
-    }),
-    terser({
-      format: {
-        comments: false,
-      },
-    }),
+    typescript({ tsconfig: "./tsconfig.json" }),
+    terser({ format: { comments: false } }),
   ],
 };
